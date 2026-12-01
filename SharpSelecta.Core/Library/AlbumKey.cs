@@ -10,5 +10,7 @@ public readonly record struct AlbumKey(string Album, string AlbumArtist)
         string.Equals(AlbumArtist, other.AlbumArtist, StringComparison.OrdinalIgnoreCase);
 
     public override int GetHashCode() =>
-        HashCode.Combine(Album.ToUpperInvariant(), AlbumArtist.ToUpperInvariant());
+        HashCode.Combine(
+            string.GetHashCode(Album, StringComparison.OrdinalIgnoreCase),
+            string.GetHashCode(AlbumArtist, StringComparison.OrdinalIgnoreCase));
 }

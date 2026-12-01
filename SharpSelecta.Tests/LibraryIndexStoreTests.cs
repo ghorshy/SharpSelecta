@@ -254,6 +254,76 @@ public class LibraryIndexStoreTests : IDisposable
     }
 
     [Test]
+    public async Task Reconcile_OnAnIndexFileThatKeptPeaksInTheTracksTable_MovesThemOutOfTheTrackRows()
+    {
+        var settingsPath = _temp.NewSettingsPath();
+        var root = _temp.NewSubdirectory();
+        var trackPath = Path.Combine(root.FullName, "tagged-track.mp3");
+        CopyFixtureInto(root.FullName, "tagged-track.mp3");
+        LibraryIndexStore.Reconcile(settingsPath, [root.FullName]);
+
+        // Recreate the schema-2 layout: peaks in a Tracks column, ahead of the later metadata columns.
+        var indexFilePath = LibraryIndexStore.IndexFilePath(settingsPath);
+        await using (var connection = new SqliteConnection($"Data Source={indexFilePath};Pooling=False"))
+        {
+            await connection.OpenAsync();
+            var hasColumn = connection.CreateCommand();
+            hasColumn.CommandText = "SELECT COUNT(*) FROM pragma_table_info('Tracks') WHERE name = 'WaveformPeaks'";
+            var command = connection.CreateCommand();
+            command.CommandText = ((long)(await hasColumn.ExecuteScalarAsync())! == 0 ? "ALTER TABLE Tracks ADD COLUMN WaveformPeaks BLOB NULL;" : "") + """
+                DROP TABLE IF EXISTS WaveformPeaks;
+                UPDATE Tracks SET WaveformPeaks = @Peaks;
+                PRAGMA user_version = 2;
+                """;
+            command.Parameters.AddWithValue("@Peaks", new byte[] { 0, 0, 0x80, 0x3E, 0, 0, 0, 0x3F });
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var result = LibraryIndexStore.Reconcile(settingsPath, [root.FullName]);
+
+        await Assert.That(result.Tracks.Count).IsEqualTo(1);
+        await Assert.That(LibraryIndexStore.TryGetWaveformPeaks(settingsPath, trackPath)).IsEquivalentTo([0.25f, 0.5f]);
+        // Reading a track row would otherwise walk the blob's overflow pages to reach the later columns.
+        await using var check = new SqliteConnection($"Data Source={indexFilePath};Pooling=False");
+        await check.OpenAsync();
+        var columns = check.CreateCommand();
+        columns.CommandText = "SELECT COUNT(*) FROM pragma_table_info('Tracks') WHERE name = 'WaveformPeaks'";
+        await Assert.That((long)(await columns.ExecuteScalarAsync())!).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task SaveWaveformPeaks_ForAFileNotInTheIndex_IsNotKept()
+    {
+        var settingsPath = _temp.NewSettingsPath();
+        var root = _temp.NewSubdirectory();
+        CopyFixtureInto(root.FullName, "tagged-track.mp3");
+        LibraryIndexStore.Reconcile(settingsPath, [root.FullName]);
+        var outsidePath = Path.Combine(root.FullName, "not-indexed.mp3");
+
+        LibraryIndexStore.SaveWaveformPeaks(settingsPath, outsidePath, [0.5f]);
+
+        await Assert.That(LibraryIndexStore.TryGetWaveformPeaks(settingsPath, outsidePath)).IsNull();
+    }
+
+    [Test]
+    public async Task Reconcile_WhenAFileIsRemovedAndAnotherAppearsAtItsPath_DoesNotServeTheOldPeaks()
+    {
+        var settingsPath = _temp.NewSettingsPath();
+        var root = _temp.NewSubdirectory();
+        var trackPath = Path.Combine(root.FullName, "tagged-track.mp3");
+        CopyFixtureInto(root.FullName, "tagged-track.mp3");
+        LibraryIndexStore.Reconcile(settingsPath, [root.FullName]);
+        LibraryIndexStore.SaveWaveformPeaks(settingsPath, trackPath, [0.1f, 0.5f]);
+
+        File.Delete(trackPath);
+        LibraryIndexStore.Reconcile(settingsPath, [root.FullName]);
+        CopyFixtureInto(root.FullName, "tagged-track.mp3");
+        LibraryIndexStore.Reconcile(settingsPath, [root.FullName]);
+
+        await Assert.That(LibraryIndexStore.TryGetWaveformPeaks(settingsPath, trackPath)).IsNull();
+    }
+
+    [Test]
     public async Task Reconcile_WhenAFolderIsMissing_ReportsItFailedButKeepsServingItsLastIndexedTracks()
     {
         var settingsPath = _temp.NewSettingsPath();

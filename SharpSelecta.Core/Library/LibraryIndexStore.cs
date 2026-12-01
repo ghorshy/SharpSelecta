@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
 
 namespace SharpSelecta.Core.Library;
@@ -83,31 +84,29 @@ public static class LibraryIndexStore
 
     private sealed record IndexedFile(DateTime LastWriteTimeUtc, long FileSizeBytes, Track Track);
 
-    private sealed record ScannedFile(string FilePath, DateTime LastWriteTimeUtc, long FileSizeBytes);
-
     // Files is null when the folder couldn't be read; its indexed tracks are then kept as they are.
-    private sealed record FolderScan(string FolderPath, Dictionary<string, IndexedFile> Existing, List<ScannedFile>? Files);
+    private sealed record FolderScan(string FolderPath, Dictionary<string, IndexedFile> Existing, List<ScannedAudioFile>? Files);
 
     private sealed record PendingMove(string OldFilePath, string FolderPath, Track Track);
 
-    private static List<Track> InScanOrder(Dictionary<string, IndexedFile> index) =>
-        index.OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase).Select(entry => entry.Value.Track).ToList();
+    private static List<Track> InScanOrder(Dictionary<string, IndexedFile> index)
+    {
+        var tracks = new List<Track>(index.Count);
+        foreach (var indexed in index.Values)
+        {
+            tracks.Add(indexed.Track);
+        }
+
+        tracks.Sort(static (a, b) => MusicLibraryScanner.ComparePaths(a.FilePath, b.FilePath));
+        return tracks;
+    }
 
     private static FolderScan ScanFolder(SqliteConnection connection, string folderPath)
     {
         var existing = LoadFolderIndex(connection, folderPath);
         try
         {
-            var files = MusicLibraryScanner.FindAudioFiles(folderPath)
-                .AsParallel()
-                .AsOrdered()
-                .Select(path =>
-                {
-                    var fileInfo = new FileInfo(path);
-                    return new ScannedFile(path, fileInfo.LastWriteTimeUtc, fileInfo.Length);
-                })
-                .ToList();
-            return new FolderScan(folderPath, existing, files);
+            return new FolderScan(folderPath, existing, MusicLibraryScanner.ScanAudioFiles(folderPath));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -162,6 +161,7 @@ public static class LibraryIndexStore
         command.Transaction = transaction;
         command.CommandText = """
             UPDATE OR REPLACE Tracks SET FilePath = @New, FolderPath = @FolderPath, DisplayName = @DisplayName WHERE FilePath = @Old;
+            UPDATE OR REPLACE WaveformPeaks SET FilePath = @New WHERE FilePath = @Old;
             UPDATE PlaylistTracks SET FilePath = @New WHERE FilePath = @Old;
             """;
         command.Parameters.AddWithValue("@New", move.Track.FilePath);
@@ -222,7 +222,7 @@ public static class LibraryIndexStore
         }
 
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT WaveformPeaks FROM Tracks WHERE FilePath = @FilePath";
+        command.CommandText = "SELECT Peaks FROM WaveformPeaks WHERE FilePath = @FilePath";
         command.Parameters.AddWithValue("@FilePath", filePath);
 
         using var reader = command.ExecuteReader();
@@ -231,7 +231,7 @@ public static class LibraryIndexStore
             return null;
         }
 
-        return BytesToFloats((byte[])reader.GetValue(0));
+        return MemoryMarshal.Cast<byte, float>(reader.GetFieldValue<byte[]>(0)).ToArray();
     }
 
     public static void SaveWaveformPeaks(string settingsFilePath, string filePath, IReadOnlyList<float> peaks)
@@ -243,7 +243,11 @@ public static class LibraryIndexStore
         }
 
         using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE Tracks SET WaveformPeaks = @WaveformPeaks WHERE FilePath = @FilePath";
+        // Only for an indexed track, so peaks never outlive (or precede) the track's row.
+        command.CommandText = """
+            INSERT OR REPLACE INTO WaveformPeaks (FilePath, Peaks)
+            SELECT FilePath, @WaveformPeaks FROM Tracks WHERE FilePath = @FilePath
+            """;
         command.Parameters.AddWithValue("@WaveformPeaks", FloatsToBytes(peaks));
         command.Parameters.AddWithValue("@FilePath", filePath);
         command.ExecuteNonQuery();
@@ -449,17 +453,17 @@ public static class LibraryIndexStore
 
     private static byte[] FloatsToBytes(IReadOnlyList<float> peaks)
     {
-        var array = peaks as float[] ?? peaks.ToArray();
-        var bytes = new byte[array.Length * sizeof(float)];
-        Buffer.BlockCopy(array, 0, bytes, 0, bytes.Length);
-        return bytes;
-    }
+        if (peaks is float[] array)
+            return MemoryMarshal.AsBytes(array.AsSpan()).ToArray();
 
-    private static float[] BytesToFloats(byte[] bytes)
-    {
-        var floats = new float[bytes.Length / sizeof(float)];
-        Buffer.BlockCopy(bytes, 0, floats, 0, bytes.Length);
-        return floats;
+        var bytes = new byte[peaks.Count * sizeof(float)];
+        var floats = MemoryMarshal.Cast<byte, float>(bytes.AsSpan());
+        for (var i = 0; i < floats.Length; i++)
+        {
+            floats[i] = peaks[i];
+        }
+
+        return bytes;
     }
 
     private static void UpsertAll(
@@ -476,9 +480,10 @@ public static class LibraryIndexStore
 
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        // UpsertAll only runs for new/changed files, so any cached WaveformPeaks on a matched
-        // row belongs to the old file content and must be dropped, not carried forward.
+        // UpsertAll only runs for new/changed files, so any cached peaks belong to the old
+        // file content and must be dropped, not carried forward.
         command.CommandText = $"""
+            DELETE FROM WaveformPeaks WHERE FilePath = @FilePath;
             INSERT INTO Tracks ({ColumnList})
             VALUES (@FilePath, @FolderPath, @DisplayName, @TrackNumber, @Title, @Artist, @Album, @AlbumArtist, @Year,
                     @DurationSeconds, @SampleRate, @BitDepth, @Bitrate, @FileType, @LastWriteTimeUtcTicks, @FileSizeBytes, @DateAddedUtc,
@@ -489,8 +494,7 @@ public static class LibraryIndexStore
                 Genre = excluded.Genre, Comment = excluded.Comment, DiscNumber = excluded.DiscNumber,
                 Year = excluded.Year, DurationSeconds = excluded.DurationSeconds, SampleRate = excluded.SampleRate,
                 BitDepth = excluded.BitDepth, Bitrate = excluded.Bitrate, FileType = excluded.FileType,
-                LastWriteTimeUtcTicks = excluded.LastWriteTimeUtcTicks, FileSizeBytes = excluded.FileSizeBytes,
-                WaveformPeaks = NULL
+                LastWriteTimeUtcTicks = excluded.LastWriteTimeUtcTicks, FileSizeBytes = excluded.FileSizeBytes
                 -- DateAddedUtc is left out so a refresh never bumps a track in Recently Added.
             """;
 
@@ -512,7 +516,10 @@ public static class LibraryIndexStore
 
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "DELETE FROM Tracks WHERE FilePath = @FilePath";
+        command.CommandText = """
+            DELETE FROM WaveformPeaks WHERE FilePath = @FilePath;
+            DELETE FROM Tracks WHERE FilePath = @FilePath;
+            """;
         var parameter = command.Parameters.Add("@FilePath", SqliteType.Text);
         foreach (var filePath in filePaths)
         {
@@ -530,7 +537,10 @@ public static class LibraryIndexStore
 
         using var command = connection.CreateCommand();
         var placeholders = string.Join(", ", folderPaths.Select((_, i) => $"@f{i}"));
-        command.CommandText = $"DELETE FROM Tracks WHERE FolderPath NOT IN ({placeholders})";
+        command.CommandText = $"""
+            DELETE FROM WaveformPeaks WHERE FilePath IN (SELECT FilePath FROM Tracks WHERE FolderPath NOT IN ({placeholders}));
+            DELETE FROM Tracks WHERE FolderPath NOT IN ({placeholders});
+            """;
         for (var i = 0; i < folderPaths.Count; i++)
         {
             command.Parameters.AddWithValue($"@f{i}", folderPaths[i]);
@@ -638,7 +648,6 @@ public static class LibraryIndexStore
                 FileType              TEXT    NULL,
                 LastWriteTimeUtcTicks INTEGER NOT NULL,
                 FileSizeBytes         INTEGER NOT NULL,
-                WaveformPeaks         BLOB    NULL,
                 DateAddedUtc          INTEGER NOT NULL DEFAULT 0,
                 Genre                 TEXT    NULL,
                 Comment               TEXT    NULL,
@@ -649,14 +658,7 @@ public static class LibraryIndexStore
         command.ExecuteNonQuery();
 
         // CREATE TABLE IF NOT EXISTS above only takes effect for a brand-new index file - a
-        // pre-existing one from before this column existed needs an explicit migration.
-        if (!HasColumn(connection, "Tracks", "WaveformPeaks"))
-        {
-            using var alter = connection.CreateCommand();
-            alter.CommandText = "ALTER TABLE Tracks ADD COLUMN WaveformPeaks BLOB NULL";
-            alter.ExecuteNonQuery();
-        }
-
+        // pre-existing one from before a column existed needs an explicit migration.
         if (!HasColumn(connection, "Tracks", "DateAddedUtc"))
         {
             using var alter = connection.CreateCommand();
@@ -729,6 +731,36 @@ public static class LibraryIndexStore
                 COMMIT;
                 """;
             fileTypeCommand.ExecuteNonQuery();
+        }
+
+        using (var peaksCommand = connection.CreateCommand())
+        {
+            // Peaks live apart from the track rows: an 8 KB blob in a row spills onto overflow pages
+            // that every library load would otherwise read through.
+            peaksCommand.CommandText = """
+                CREATE TABLE IF NOT EXISTS WaveformPeaks (
+                    FilePath TEXT NOT NULL PRIMARY KEY,
+                    Peaks    BLOB NOT NULL
+                );
+                """;
+            peaksCommand.ExecuteNonQuery();
+        }
+
+        // Moves peaks cached in the old Tracks column into their own table, then drops the column.
+        if (SchemaVersion(connection) < 3)
+        {
+            using var peaksMigration = connection.CreateCommand();
+            peaksMigration.CommandText = HasColumn(connection, "Tracks", "WaveformPeaks")
+                ? """
+                  BEGIN;
+                  INSERT OR REPLACE INTO WaveformPeaks (FilePath, Peaks)
+                      SELECT FilePath, WaveformPeaks FROM Tracks WHERE WaveformPeaks IS NOT NULL;
+                  ALTER TABLE Tracks DROP COLUMN WaveformPeaks;
+                  PRAGMA user_version = 3;
+                  COMMIT;
+                  """
+                : "PRAGMA user_version = 3;";
+            peaksMigration.ExecuteNonQuery();
         }
 
         using (var playlistCommand = connection.CreateCommand())

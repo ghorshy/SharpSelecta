@@ -11,17 +11,17 @@ public static class M3uPlaylistFile
     public static IReadOnlyList<string> ParsePaths(string content, string baseDirectoryForRelativePaths)
     {
         var paths = new List<string>();
-        foreach (var rawLine in content.Split('\n'))
+        foreach (var range in content.AsSpan().Split('\n'))
         {
-            var line = rawLine.TrimEnd('\r').Trim();
-            if (line.Length == 0 || line.StartsWith('#'))
+            var line = content.AsSpan(range).Trim();
+            if (line.IsEmpty || line[0] == '#')
             {
                 continue;
             }
 
             paths.Add(Path.IsPathRooted(line)
-                ? line
-                : Path.Combine([baseDirectoryForRelativePaths, .. line.Split(EntrySeparators, StringSplitOptions.RemoveEmptyEntries)]));
+                ? line.ToString()
+                : Path.Combine([baseDirectoryForRelativePaths, .. line.ToString().Split(EntrySeparators, StringSplitOptions.RemoveEmptyEntries)]));
         }
 
         return paths;

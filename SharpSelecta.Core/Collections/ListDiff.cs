@@ -30,43 +30,50 @@ public static class ListDiff
                 return null;
         }
 
+        // Each current item's target index (-1 when it goes away), so no key is computed or hashed twice.
+        var targetIndexOfCurrent = new int[current.Count];
         var currentKeys = new HashSet<TKey>(current.Count, keyComparer);
-        var edits = new List<ListEdit<T>>();
-        var kept = new List<T>();
+        var previousTargetIndex = -1;
+        var removeCount = 0;
         for (var i = 0; i < current.Count; i++)
         {
-            if (!currentKeys.Add(keyOf(current[i])))
+            var key = keyOf(current[i]);
+            if (!currentKeys.Add(key))
                 return null;
 
-            if (targetIndexByKey.ContainsKey(keyOf(current[i])))
-                kept.Add(current[i]);
+            if (targetIndexByKey.TryGetValue(key, out var targetIndex))
+            {
+                if (targetIndex < previousTargetIndex)
+                    return null;
+
+                previousTargetIndex = targetIndex;
+            }
+            else
+            {
+                targetIndex = -1;
+                removeCount++;
+            }
+
+            targetIndexOfCurrent[i] = targetIndex;
         }
 
+        var keptCount = current.Count - removeCount;
+        var edits = new List<ListEdit<T>>(removeCount + target.Count - keptCount);
         for (var i = current.Count - 1; i >= 0; i--)
         {
-            if (!targetIndexByKey.ContainsKey(keyOf(current[i])))
+            if (targetIndexOfCurrent[i] < 0)
                 edits.Add(new ListEdit<T>.Remove(i));
         }
 
-        var previousTargetIndex = -1;
-        foreach (var item in kept)
-        {
-            var targetIndex = targetIndexByKey[keyOf(item)];
-            if (targetIndex < previousTargetIndex)
-                return null;
-
-            previousTargetIndex = targetIndex;
-        }
-
-        var keptIndex = 0;
+        var currentIndex = NextKept(targetIndexOfCurrent, 0);
         for (var i = 0; i < target.Count; i++)
         {
-            if (keptIndex < kept.Count && targetIndexByKey[keyOf(kept[keptIndex])] == i)
+            if (currentIndex < current.Count && targetIndexOfCurrent[currentIndex] == i)
             {
-                if (!itemComparer.Equals(kept[keptIndex], target[i]))
+                if (!itemComparer.Equals(current[currentIndex], target[i]))
                     edits.Add(new ListEdit<T>.Replace(i, target[i]));
 
-                keptIndex++;
+                currentIndex = NextKept(targetIndexOfCurrent, currentIndex + 1);
             }
             else
             {
@@ -75,5 +82,11 @@ public static class ListDiff
         }
 
         return edits;
+    }
+
+    private static int NextKept(int[] targetIndexOfCurrent, int from)
+    {
+        var offset = targetIndexOfCurrent.AsSpan(from).IndexOfAnyExcept(-1);
+        return offset < 0 ? targetIndexOfCurrent.Length : from + offset;
     }
 }
