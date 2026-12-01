@@ -21,8 +21,7 @@ internal static class Mp4File
     {
         try
         {
-            // Unbuffered: only a few small headers are read, each at a known offset.
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             for (var moov = new BoxReader(file, 0, file.Length); moov.MoveNext();)
             {
                 if (moov.Type != Moov)
@@ -53,7 +52,7 @@ internal static class Mp4File
     {
         try
         {
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (file.Length < 8 || ReadUInt32(file, 4) != Ftyp)
                 return false;
 
