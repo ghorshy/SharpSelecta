@@ -22,6 +22,7 @@ public class TrackTagEditorTests
     [Arguments("untagged-track.flac")]
     [Arguments("untagged-track.m4a")]
     [Arguments("untagged-track.wav")]
+    [Arguments("titled-chapters.m4a")]
     public async Task Write_RoundTripsEveryField(string fixtureName)
     {
         var path = CopyFixture(fixtureName, out var dir);
@@ -74,6 +75,24 @@ public class TrackTagEditorTests
         {
             TrackTagEditor.Write(path, SampleEdits);
 
+            await Assert.That(Directory.GetFiles(dir.FullName).Length).IsEqualTo(1);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Write_WhenTheTagWriterDropsTheAudioTrack_ThrowsAndKeepsTheOriginal()
+    {
+        var path = CopyFixture("dangling-chapter-reference.m4a", out var dir);
+        try
+        {
+            var original = File.ReadAllBytes(path);
+
+            await Assert.That(() => TrackTagEditor.Write(path, SampleEdits)).Throws<IOException>();
+            await Assert.That(File.ReadAllBytes(path)).IsEquivalentTo(original);
             await Assert.That(Directory.GetFiles(dir.FullName).Length).IsEqualTo(1);
         }
         finally

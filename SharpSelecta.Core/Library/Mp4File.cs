@@ -5,7 +5,7 @@ namespace SharpSelecta.Core.Library;
 
 // ATL reports ALAC and AAC alike, so the codec is read from the MP4 itself: the first sample entry of the
 // audio track's stsd box is "alac" or "mp4a".
-internal static class Mp4Codec
+internal static class Mp4File
 {
     public const string Alac = "alac";
     public const string Aac = "mp4a";
@@ -35,6 +35,40 @@ internal static class Mp4Codec
         }
 
         return null;
+    }
+
+    public static bool HasDuplicateTrackIds(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            if (stream.Length < 8 || ReadType(stream, 4) != "ftyp")
+                return false;
+
+            var ids = new HashSet<uint>();
+            Span<byte> id = stackalloc byte[4];
+            foreach (var moov in Boxes(stream, 0, stream.Length).Where(b => b.Type == "moov"))
+            {
+                foreach (var trak in Boxes(stream, moov.Start, moov.End).Where(b => b.Type == "trak"))
+                {
+                    var tkhd = Descend(stream, trak, "tkhd");
+                    if (tkhd is not { } header)
+                        continue;
+
+                    stream.Position = header.Start;
+                    var version = stream.ReadByte();
+                    stream.Position = header.Start + (version == 1 ? 20 : 12);
+                    stream.ReadExactly(id);
+                    if (!ids.Add(BinaryPrimitives.ReadUInt32BigEndian(id)))
+                        return true;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or EndOfStreamException)
+        {
+        }
+
+        return false;
     }
 
     private static (long Start, long End)? Descend(Stream stream, (string Type, long Start, long End) box, params string[] path)

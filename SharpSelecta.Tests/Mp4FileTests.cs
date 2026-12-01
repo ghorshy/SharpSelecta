@@ -2,7 +2,7 @@ using SharpSelecta.Core.Library;
 
 namespace SharpSelecta.Tests;
 
-public class Mp4CodecTests
+public class Mp4FileTests
 {
     private static string FixturePath(string name) => Path.Combine(AppContext.BaseDirectory, "Fixtures", name);
 

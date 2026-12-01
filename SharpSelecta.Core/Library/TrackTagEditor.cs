@@ -70,6 +70,7 @@ public static class TrackTagEditor
         try
         {
             File.Copy(filePath, tempPath);
+            var damagedBefore = Mp4File.HasDuplicateTrackIds(tempPath);
 
             var atlTrack = new AtlTrack(tempPath);
             edit(atlTrack);
@@ -77,6 +78,11 @@ public static class TrackTagEditor
             if (!atlTrack.Save())
             {
                 throw new IOException($"Could not write tags to '{filePath}'.");
+            }
+
+            if (!damagedBefore && Mp4File.HasDuplicateTrackIds(tempPath))
+            {
+                throw new IOException($"Writing tags would have damaged the audio in '{filePath}'; the file was left unchanged.");
             }
 
             beforeReplacing?.Invoke();

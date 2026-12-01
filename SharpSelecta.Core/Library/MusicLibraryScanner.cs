@@ -58,10 +58,10 @@ public static class MusicLibraryScanner
         ".wav" => AudioFileType.Wav,
         ".ogg" => AudioFileType.Ogg,
         ".aiff" or ".aif" => AudioFileType.Aiff,
-        ".m4a" => Mp4Codec.ReadAudioCodec(path) switch
+        ".m4a" => Mp4File.ReadAudioCodec(path) switch
         {
-            Mp4Codec.Alac => AudioFileType.M4aAlac,
-            Mp4Codec.Aac => AudioFileType.M4aAac,
+            Mp4File.Alac => AudioFileType.M4aAlac,
+            Mp4File.Aac => AudioFileType.M4aAac,
             _ => AudioFileType.M4a,
         },
         _ => AudioFileType.Unknown,
