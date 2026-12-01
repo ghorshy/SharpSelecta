@@ -123,4 +123,54 @@ public class FuzzySearchTests
 
         await Assert.That(militaryDanceScore!.Value).IsGreaterThan(milliVanilliScore!.Value);
     }
+
+    [Test]
+    [Arguments("i")]
+    [Arguments("S")]
+    [Arguments("k")]
+    [Arguments("ż")]
+    [Arguments("µ")]
+    [Arguments("ß")]
+    [Arguments("ił")]
+    [Arguments("Sk")]
+    [Arguments("żó")]
+    public async Task Score_MatchesEveryCharacterThatUpperCasesLikeTheQuery(string query)
+    {
+        var mismatches = new List<string>();
+        for (var c = 0; c <= char.MaxValue; c++)
+        {
+            foreach (var candidate in (string[])[$"\u0001{(char)c}", $"{(char)c}x{(char)c}{(char)c}", $"Zażółć {(char)c} ılık ſ"])
+            {
+                if (FuzzySearch.Score(candidate, query) != ReferenceScore(candidate, query))
+                    mismatches.Add($"U+{c:X4} in \"{candidate}\"");
+            }
+        }
+
+        await Assert.That(mismatches).IsEmpty();
+    }
+
+    private static int? ReferenceScore(string candidate, string query)
+    {
+        var exactIndex = candidate.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+        if (exactIndex >= 0)
+            return 1000 - exactIndex + (exactIndex == 0 || !char.IsLetterOrDigit(candidate[exactIndex - 1]) ? 100 : 0);
+
+        var qi = 0;
+        var lastMatch = -1;
+        var gap = 0;
+        for (var ci = 0; ci < candidate.Length; ci++)
+        {
+            if (char.ToUpperInvariant(candidate[ci]) != char.ToUpperInvariant(query[qi]))
+                continue;
+
+            if (lastMatch >= 0)
+                gap += ci - lastMatch - 1;
+
+            lastMatch = ci;
+            if (++qi == query.Length)
+                return 500 - gap;
+        }
+
+        return null;
+    }
 }
