@@ -11,11 +11,7 @@ maintainer: ghorshy
 vendor: ghorshy
 homepage: https://github.com/ghorshy/SharpSelecta
 license: MIT
-description: |-
-  Music player for your local library.
-  Plays music you keep as files on your own disk and shows it as a table or as an
-  album grid with covers. It has a queue with Auto DJ, ReplayGain, an equalizer, a
-  tag editor with online cover search, and a file converter.
+description: Cross-platform music player written in .NET
 
 contents:
   - src: build/linux-x64/app
