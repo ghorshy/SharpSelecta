@@ -47,6 +47,17 @@ public class TrackConversionServiceTests : IDisposable
         return path;
     }
 
+    private static string CreateAlacWithChapters(string directory)
+    {
+        var chapters = Path.Combine(directory, "chapters.txt");
+        File.WriteAllText(chapters, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=Tempo: 129.0\n");
+        var path = Path.Combine(directory, "chapters.m4a");
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ffmpeg",
+            ["-v", "error", "-f", "lavfi", "-i", "sine=duration=1:sample_rate=44100", "-i", chapters, "-map_chapters", "1", "-ac", "2", "-c:a", "alac", path]));
+        process!.WaitForExit();
+        return path;
+    }
+
     private static Task<ConversionOutcome> ConvertAsync(TrackConversionService service, string path, ConversionTarget target, int? bitrate = null, bool keepOriginal = true) =>
         service.ConvertAsync(MusicLibraryScanner.ReadTrackIfExists(path)!, target, bitrate, keepOriginal, new Progress<double>(), CancellationToken.None);
 
@@ -203,6 +214,18 @@ public class TrackConversionServiceTests : IDisposable
         var outcome = await ConvertAsync(new TrackConversionService(Converter, new FakeTrash()), path, ConversionTarget.Flac);
 
         await Assert.That(outcome.Converted).IsNull();
+    }
+
+    [Test]
+    public async Task Convert_SourceWithChaptersToM4a_Succeeds()
+    {
+        Skip.When(!Converter.IsAvailable, "ffmpeg is not installed");
+        var path = CreateAlacWithChapters(_temp.Path);
+
+        var outcome = await ConvertAsync(new TrackConversionService(Converter, new FakeTrash()), path, ConversionTarget.AacM4a, 128);
+
+        await Assert.That(outcome.Error).IsNull();
+        await Assert.That(outcome.Converted).IsNotNull();
     }
 
     [Test]

@@ -62,7 +62,7 @@ public sealed class FfmpegAudioConverter : IAudioConverter
         var result = await FFMpegArguments
             .FromFileInput(request.SourcePath)
             .OutputToFile(request.TargetPath, overwrite: false, options => options
-                .WithCustomArgument("-vn -map_metadata -1")
+                .WithCustomArgument("-vn -map_metadata -1 -map_chapters -1")
                 .WithCustomArgument(CodecArguments(request)))
             .NotifyOnPercentageProgress(percent => progress.Report(percent / 100.0), request.Source.Duration)
             .CancellableThrough(cancellationToken, TimeSpan.Zero)
