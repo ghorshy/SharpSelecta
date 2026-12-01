@@ -4,4 +4,5 @@
   <Project Path="SharpSelecta.Integrations/SharpSelecta.Integrations.csproj" />
   <Project Path="SharpSelecta.Core/SharpSelecta.Core.csproj" />
   <Project Path="SharpSelecta.Tests/SharpSelecta.Tests.csproj" />
+  <Project Path="SharpSelecta.Benchmarks/SharpSelecta.Benchmarks.csproj" />
 </Solution>

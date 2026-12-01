@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <IsPackable>false</IsPackable>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="BenchmarkDotNet" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\SharpSelecta.Core\SharpSelecta.Core.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\SharpSelecta.Tests\Fixtures\untagged-track*" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="..\SharpSelecta.Tests\Fixtures\tagged-track.mp3" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+</Project>
