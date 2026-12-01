@@ -23,6 +23,8 @@ public sealed partial class AlbumViewModel(
 
     public IReadOnlyList<LibraryTrackViewModel> Tracks { get; } = tracks;
 
+    public AlbumKey Key { get; } = tracks.Count > 0 ? AlbumKey.Of(tracks[0].Track) : new AlbumKey("", "");
+
     public IReadOnlyList<Track> UnderlyingTracks { get; } = tracks.Select(t => t.Track).ToList();
 
     public IReadOnlyList<AlbumTrackRowViewModel> TrackRows { get; } = BuildTrackRows(tracks);

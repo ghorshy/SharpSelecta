@@ -201,8 +201,6 @@ public partial class AlbumGridViewModel : ViewModelBase
         _selection = selection;
     }
 
-    private static AlbumKey KeyOf(AlbumViewModel album) => AlbumKey.Of(album.UnderlyingTracks[0]);
-
     public void ReportDragFailure(Exception exception) => _logger.LogError(exception, "Dragging tracks failed");
 
     public event EventHandler<AlbumTrackReveal>? RevealRequested;
@@ -264,7 +262,7 @@ public partial class AlbumGridViewModel : ViewModelBase
     // Albums whose tracks didn't change are kept, with their artwork; only new or changed ones are built and loaded.
     private void RebuildAlbums(bool reloadAll = false)
     {
-        var existing = reloadAll ? new Dictionary<AlbumKey, AlbumViewModel>() : Albums.ToDictionary(a => AlbumKey.Of(a.UnderlyingTracks[0]));
+        var existing = reloadAll ? new Dictionary<AlbumKey, AlbumViewModel>() : Albums.ToDictionary(a => a.Key);
         foreach (var key in _staleArtwork)
         {
             existing.Remove(key);
@@ -274,42 +272,41 @@ public partial class AlbumGridViewModel : ViewModelBase
 
         // The Recently Added grid shows every album that has one of the newest tracks - the whole album,
         // not just those tracks, so an expanded album is never missing songs.
-        var newestPaths = _limitToRecentlyAdded
-            ? _library.NewestTracks().Select(t => t.Track.FilePath).ToHashSet()
+        var newestAlbums = _limitToRecentlyAdded
+            ? _library.NewestTracks().Select(t => AlbumKey.Of(t.Track)).ToHashSet()
             : null;
 
-        var groups = _library.Tracks
-            .GroupBy(t => AlbumKey.Of(t.Track))
-            .Where(g => newestPaths is null || g.Any(t => newestPaths.Contains(t.Track.FilePath)))
-            .OrderBy(g => g.Key.Album, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(g => g.Key.AlbumArtist, StringComparer.OrdinalIgnoreCase)
-            .Select(g =>
+        var albums = new List<AlbumViewModel>();
+        var added = new List<(string RawKey, AlbumViewModel Album)>();
+        foreach (var (key, tracks) in _library.AlbumGroups())
+        {
+            if (newestAlbums is not null && !newestAlbums.Contains(key))
+                continue;
+
+            existing.TryGetValue(key, out var previous);
+            if (previous is not null && IsUnchanged(previous, tracks))
             {
-                var orderedTracks = g
-                    .OrderBy(t => t.Track.TrackNumber ?? int.MaxValue)
-                    .ThenBy(t => t.Track.Title, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                existing.TryGetValue(g.Key, out var previous);
-                if (previous is not null && IsUnchanged(previous, orderedTracks))
-                    return (RawKey: $"{g.Key.Album}{g.Key.AlbumArtist}", Album: previous, IsNew: false);
+                albums.Add(previous);
+                continue;
+            }
 
-                var album = new AlbumViewModel(
-                    g.Key.Album.Length > 0 ? g.Key.Album : Strings.UnknownAlbum,
-                    ResolveArtistLabel(orderedTracks),
-                    orderedTracks.Select(t => t.Track.Year).FirstOrDefault(y => y.HasValue),
-                    orderedTracks,
-                    _library)
-                {
-                    ArtworkBytes = previous?.ArtworkBytes,
-                };
-                return (RawKey: $"{g.Key.Album}{g.Key.AlbumArtist}", Album: album, IsNew: true);
-            })
-            .ToList();
+            var album = new AlbumViewModel(
+                key.Album.Length > 0 ? key.Album : Strings.UnknownAlbum,
+                ResolveArtistLabel(tracks),
+                tracks.Select(t => t.Track.Year).FirstOrDefault(y => y.HasValue),
+                tracks,
+                _library)
+            {
+                ArtworkBytes = previous?.ArtworkBytes,
+            };
+            albums.Add(album);
+            added.Add(($"{key.Album}{key.AlbumArtist}", album));
+        }
 
-        Albums.SyncTo([.. groups.Select(g => g.Album)]);
+        Albums.SyncTo(albums);
         RebuildRows(force: true, keepExpanded: true);
 
-        _ = LoadAlbumArtworkAsync([.. groups.Where(g => g.IsNew).Select(g => (g.RawKey, g.Album))]);
+        _ = LoadAlbumArtworkAsync(added);
     }
 
     private static bool IsUnchanged(AlbumViewModel album, IReadOnlyList<LibraryTrackViewModel> tracks) =>
@@ -427,14 +424,14 @@ public partial class AlbumGridViewModel : ViewModelBase
 
         Rows.SyncTo(rows);
 
-        var shownByKey = rows.SelectMany(r => r.Tiles).ToDictionary(KeyOf);
+        var shownByKey = rows.SelectMany(r => r.Tiles).ToDictionary(a => a.Key);
 
         // A library change keeps the expanded album open if it, or the album rebuilt in its place, is still shown.
-        SetExpandedAlbum(keepExpanded && ExpandedAlbum is { } expanded ? shownByKey.GetValueOrDefault(KeyOf(expanded)) : null);
+        SetExpandedAlbum(keepExpanded && ExpandedAlbum is { } expanded ? shownByKey.GetValueOrDefault(expanded.Key) : null);
 
         // The selection follows rebuilt albums and drops the ones a search hides, so a drag never takes hidden albums.
-        SetSelection(_selection.Select(a => shownByKey.GetValueOrDefault(KeyOf(a))).OfType<AlbumViewModel>());
-        _selectionAnchor = _selectionAnchor is { } anchor ? shownByKey.GetValueOrDefault(KeyOf(anchor)) : null;
+        SetSelection(_selection.Select(a => shownByKey.GetValueOrDefault(a.Key)).OfType<AlbumViewModel>());
+        _selectionAnchor = _selectionAnchor is { } anchor ? shownByKey.GetValueOrDefault(anchor.Key) : null;
     }
 
     private static int? SearchScore(AlbumViewModel album, string query)
@@ -455,7 +452,7 @@ public partial class AlbumGridViewModel : ViewModelBase
 
         foreach (var track in album.Tracks)
         {
-            var trackScore = FuzzySearch.Score(track.Track, query);
+            var trackScore = track.SearchScore(query);
             if (trackScore is not null && (best is null || trackScore.Value > best))
                 best = trackScore.Value;
         }

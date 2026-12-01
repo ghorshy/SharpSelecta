@@ -6,13 +6,28 @@ namespace SharpSelecta.App.ViewModels;
 
 public sealed class LibraryTrackViewModel(Track track, LibraryViewModel library, bool isMissing = false) : ObservableObject
 {
+    private string? _scoredQuery;
+    private int? _score;
+
     public Track Track { get; private set; } = track;
 
     // In place rather than a new instance, so a selected row stays selected.
     public void Update(Track track)
     {
         Track = track;
+        _scoredQuery = null;
         OnPropertyChanged(string.Empty);
+    }
+
+    public int? SearchScore(string query)
+    {
+        if (!string.Equals(query, _scoredQuery, StringComparison.Ordinal))
+        {
+            _score = FuzzySearch.Score(Track, query);
+            _scoredQuery = query;
+        }
+
+        return _score;
     }
 
     public bool IsMissing { get; } = isMissing;

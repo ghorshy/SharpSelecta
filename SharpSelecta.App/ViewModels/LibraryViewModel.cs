@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -81,10 +82,11 @@ public partial class LibraryViewModel : ViewModelBase, ISettingsCategoryViewMode
             return;
         }
 
+        var query = Search.Query;
         var ranked = Tracks
-            .Select(t => (Vm: t, Score: FuzzySearch.Score(t.Track, Search.Query)))
+            .Select(t => (Vm: t, Score: t.SearchScore(query)))
             .Where(x => x.Score is not null)
-            .OrderByDescending(x => x.Score)
+            .OrderByDescending(x => x.Score!.Value)
             .Select(x => x.Vm)
             .ToList();
 
@@ -182,18 +184,59 @@ public partial class LibraryViewModel : ViewModelBase, ISettingsCategoryViewMode
     public const int RecentlyAddedLimit = 100;
 
     // The newest tracks by date added (newest first) - what the Recently Added views are made of.
-    public IReadOnlyList<LibraryTrackViewModel> NewestTracks() => Tracks
+    public IReadOnlyList<LibraryTrackViewModel> NewestTracks() => _newestTracks ??= Tracks
         .OrderByDescending(t => t.Track.DateAddedUtc)
         .ThenBy(t => t.Track.FilePath, StringComparer.Ordinal)
         .Take(RecentlyAddedLimit)
         .ToList();
+
+    private IReadOnlyList<LibraryTrackViewModel>? _newestTracks;
+    private IReadOnlyList<AlbumTracks>? _albumGroups;
+
+    public IReadOnlyList<AlbumTracks> AlbumGroups() => _albumGroups ??= GroupByAlbum(Tracks);
+
+    private static List<AlbumTracks> GroupByAlbum(IEnumerable<LibraryTrackViewModel> tracks)
+    {
+        var byKey = new Dictionary<AlbumKey, List<LibraryTrackViewModel>>();
+        foreach (var track in tracks)
+        {
+            ref var albumTracks = ref CollectionsMarshal.GetValueRefOrAddDefault(byKey, AlbumKey.Of(track.Track), out _);
+            (albumTracks ??= []).Add(track);
+        }
+
+        var albums = new List<AlbumTracks>(byKey.Count);
+        foreach (var (key, albumTracks) in byKey)
+        {
+            albumTracks.Sort(CompareWithinAlbum);
+            albums.Add(new AlbumTracks(key, albumTracks));
+        }
+
+        albums.Sort(static (a, b) => CompareAlbums(a.Key, b.Key));
+        return albums;
+    }
+
+    private static int CompareAlbums(AlbumKey a, AlbumKey b)
+    {
+        var byAlbum = string.Compare(a.Album, b.Album, StringComparison.OrdinalIgnoreCase);
+        return byAlbum != 0 ? byAlbum : string.Compare(a.AlbumArtist, b.AlbumArtist, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int CompareWithinAlbum(LibraryTrackViewModel a, LibraryTrackViewModel b)
+    {
+        var byNumber = (a.Track.TrackNumber ?? int.MaxValue).CompareTo(b.Track.TrackNumber ?? int.MaxValue);
+        if (byNumber != 0)
+            return byNumber;
+
+        var byTitle = string.Compare(a.Track.Title, b.Track.Title, StringComparison.OrdinalIgnoreCase);
+        return byTitle != 0 ? byTitle : string.CompareOrdinal(a.Track.FilePath, b.Track.FilePath);
+    }
 
     // A search narrows what is shown, so it looks within those newest tracks, not the whole library.
     private void RefreshRecentlyAddedTracks()
     {
         var newest = NewestTracks();
         RecentlyAddedTracks.SyncTo(Search.IsActive
-            ? newest.Where(t => FuzzySearch.Score(t.Track, Search.Query) is not null).ToList()
+            ? newest.Where(t => t.SearchScore(Search.Query) is not null).ToList()
             : newest);
     }
 
@@ -225,6 +268,7 @@ public partial class LibraryViewModel : ViewModelBase, ISettingsCategoryViewMode
         _settings = settings;
         _logger = logger;
 
+        Tracks.Changed += (_, _) => (_newestTracks, _albumGroups) = (null, null);
         Grid = new AlbumGridViewModel(this, settings, layout, _logger);
         RecentlyAddedGrid = new AlbumGridViewModel(this, settings, layout, _logger, allowUserSort: false, limitToRecentlyAdded: true);
         Playlists = new PlaylistsViewModel(this, settings);
